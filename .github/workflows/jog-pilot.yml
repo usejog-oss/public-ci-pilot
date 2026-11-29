@@ -1,0 +1,17 @@
+name: Jog pilot
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+jobs:
+  pilot:
+    runs-on: jog-2vcpu
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Where this ran
+        run: |
+          echo "runner: $RUNNER_NAME"
+          uname -a
+          nproc
