@@ -10,3 +10,4 @@ The check itself is deliberately small: `ci/check.sh` prints the machine it ran
 on and runs a short shell test.
 
 Pilot push 2, 2026-11-29T15:07:02Z.
+Fork test 2026-11-30T07:37:40Z
