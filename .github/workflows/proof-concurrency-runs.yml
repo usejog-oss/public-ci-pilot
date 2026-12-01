@@ -1,0 +1,26 @@
+name: Proof concurrency group across runs
+# Real-org proof (usejog/jog#8399, docs/public-repositories.md §7): two runs in one
+# workflow-level concurrency group, cancel-in-progress off. GitHub withholds the second
+# run while the first runs; its job must run on a Jog runner once released.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'proofs/concurrency-runs/**'
+  workflow_dispatch:
+concurrency:
+  group: proof-concurrency-runs
+  cancel-in-progress: false
+jobs:
+  hold:
+    runs-on: jog-2vcpu
+    timeout-minutes: 15
+    steps:
+      - name: Where and when
+        run: |
+          echo "run ${{ github.run_id }} (${{ github.event_name }}) on $RUNNER_NAME, started $(date -u +%FT%TZ)"
+          uname -a
+      - name: Hold the group 300 s
+        run: sleep 300
+      - name: Done
+        run: echo "ended $(date -u +%FT%TZ)"
