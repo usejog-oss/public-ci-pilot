@@ -1,0 +1,31 @@
+name: Probe group labels
+# Probe (usejog/jog#8399, 1 Dec): what GitHub's REST job and workflow_job payload show for a job
+# that names a runner group. Job 1 names Default, where no Jog runner lives: expected to stay queued
+# until cancelled. Jobs 2 and 3 are controls that should run on Jog.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'proofs/group-labels/**'
+      - '.github/workflows/proof-group-labels.yml'
+  workflow_dispatch:
+jobs:
+  names-default:
+    runs-on:
+      group: Default
+      labels: [jog-2vcpu]
+    timeout-minutes: 5
+    steps:
+      - run: echo "runner $RUNNER_NAME"
+  names-jog-group:
+    runs-on:
+      group: "jog public · 186986472-6b0c3bd5"
+      labels: [jog-2vcpu]
+    timeout-minutes: 5
+    steps:
+      - run: echo "runner $RUNNER_NAME"; uname -a
+  label-only:
+    runs-on: [jog-2vcpu]
+    timeout-minutes: 5
+    steps:
+      - run: echo "runner $RUNNER_NAME"; uname -a
