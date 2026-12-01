@@ -2,6 +2,10 @@ name: Jog pilot
 on:
   push:
     branches: [main]
+    # The real-org proofs (1 Dec) push to main; keep this job out of their runner group's window.
+    paths-ignore:
+      - 'proofs/**'
+      - '.github/workflows/proof-*.yml'
   pull_request:
   workflow_dispatch:
 jobs:
