@@ -1,0 +1,29 @@
+name: Proof max-parallel
+# Real-org proof (usejog/jog#8399, docs/public-repositories.md §7): a max-parallel: 1 matrix.
+# GitHub withholds legs 2 and 3 while one leg runs; each released leg must be bound by
+# Jog's set probe and run on a Jog runner, in order.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'proofs/matrix/**'
+      - '.github/workflows/proof-matrix.yml'
+  workflow_dispatch:
+jobs:
+  leg:
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        leg: [1, 2, 3]
+    runs-on: jog-2vcpu
+    timeout-minutes: 15
+    steps:
+      - name: Where and when
+        run: |
+          echo "leg ${{ matrix.leg }} on $RUNNER_NAME, started $(date -u +%FT%TZ)"
+          uname -a
+      - name: Hold the leg 300 s, so the next leg is withheld meanwhile
+        run: sleep 300
+      - name: Done
+        run: echo "leg ${{ matrix.leg }} ended $(date -u +%FT%TZ)"

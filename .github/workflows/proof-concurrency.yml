@@ -1,0 +1,41 @@
+name: Proof concurrency group
+# Real-org proof (usejog/jog#8399, docs/public-repositories.md §7): two jobs in one
+# concurrency group, cancel-in-progress off. GitHub withholds one while the other runs;
+# the released job must be bound by Jog's set probe and run on a Jog runner.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'proofs/concurrency/**'
+  workflow_dispatch:
+jobs:
+  first:
+    runs-on: jog-2vcpu
+    timeout-minutes: 15
+    concurrency:
+      group: proof-concurrency
+      cancel-in-progress: false
+    steps:
+      - name: Where and when
+        run: |
+          echo "first on $RUNNER_NAME, started $(date -u +%FT%TZ)"
+          uname -a
+      - name: Hold the group 300 s
+        run: sleep 300
+      - name: Done
+        run: echo "first ended $(date -u +%FT%TZ)"
+  second:
+    runs-on: jog-2vcpu
+    timeout-minutes: 15
+    concurrency:
+      group: proof-concurrency
+      cancel-in-progress: false
+    steps:
+      - name: Where and when
+        run: |
+          echo "second on $RUNNER_NAME, started $(date -u +%FT%TZ)"
+          uname -a
+      - name: Hold the group 300 s
+        run: sleep 300
+      - name: Done
+        run: echo "second ended $(date -u +%FT%TZ)"
