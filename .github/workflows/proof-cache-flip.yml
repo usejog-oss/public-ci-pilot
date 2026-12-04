@@ -1,0 +1,912 @@
+name: Proof cache flip
+# Real-org proof for usejog/jog#10402 (#10407's fix): a stock actions/cache job
+# on port 8484 keeps working across its org's blob-cache flag turning on and off.
+# producer runs while the flag is off (8480), consumer after it turns on (8484),
+# final after it turns back off (8480). The flag presses are posted on usejog/jog#8182.
+on:
+  push:
+    branches: [proof/cache-flip]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  producer:
+    runs-on: jog-2vcpu
+    timeout-minutes: 20
+    outputs:
+      sha_g: ${{ steps.data_g.outputs.sha }}
+    steps:
+      - name: Where and when
+        run: echo "producer on $RUNNER_NAME, started $(date -u +%FT%TZ)"
+      - name: Probe data
+        run: mkdir -p probe && head -c 4096 /dev/urandom > probe/blob && date -u +%FT%TZ
+      - name: Probe save
+        uses: actions/cache/save@v4
+        with:
+          path: probe
+          key: proof-flip-probe-producer-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Probe lookup
+        uses: actions/cache/restore@v4
+        with:
+          path: probe
+          key: proof-flip-probe-producer-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+          fail-on-cache-miss: true
+      - name: Route (expect GitHub, port 8480)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: proof-flip-probe-producer-${{ github.run_id }}-${{ github.run_attempt }}
+          EXPECT: github
+        run: |
+          set -euo pipefail
+          count() {
+            curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/caches?key=$KEY" \
+              | grep -o '"total_count": *[0-9]*' | grep -o '[0-9]*$'
+          }
+          if [ "$EXPECT" = github ]; then
+            for i in $(seq 1 12); do
+              n=$(count); echo "$(date -u +%T) GitHub lists $n entries for the probe key"
+              if [ "$n" -ge 1 ]; then echo "ROUTE github (8480)"; exit 0; fi
+              sleep 5
+            done
+            echo "ROUTE not github: the probe was found but GitHub never listed it"; exit 1
+          fi
+          sleep 20
+          n=$(count); echo "$(date -u +%T) GitHub lists $n entries for the probe key"
+          if [ "$n" -eq 0 ]; then echo "ROUTE jog (8484)"; exit 0; fi
+          echo "ROUTE not jog: GitHub holds the probe"; exit 1
+      - name: Data g
+        id: data_g
+        run: |
+          rm -rf g && mkdir -p g && head -c 1048576 /dev/urandom > g/blob
+          echo "sha=$(sha256sum g/blob | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Save Kg (to GitHub)
+        uses: actions/cache/save@v4
+        with:
+          path: g
+          key: proof-flip-g-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Hold until the flag is on
+        run: |
+          now=$(date +%s); left=$(( 1796372910 - now ))
+          echo "$(date -u +%T) holding $left s"
+          if [ "$left" -gt 0 ]; then sleep "$left"; fi
+  consumer:
+    needs: producer
+    runs-on: jog-2vcpu
+    timeout-minutes: 40
+    steps:
+      - name: Where and when
+        run: echo "consumer on $RUNNER_NAME, started $(date -u +%FT%TZ)"
+      - name: Probe data
+        run: mkdir -p probe && head -c 4096 /dev/urandom > probe/blob && date -u +%FT%TZ
+      - name: Probe save
+        uses: actions/cache/save@v4
+        with:
+          path: probe
+          key: proof-flip-probe-consumer-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Probe lookup
+        uses: actions/cache/restore@v4
+        with:
+          path: probe
+          key: proof-flip-probe-consumer-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+          fail-on-cache-miss: true
+      - name: Route (expect Jog, port 8484)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: proof-flip-probe-consumer-${{ github.run_id }}-${{ github.run_attempt }}
+          EXPECT: jog
+        run: |
+          set -euo pipefail
+          count() {
+            curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/caches?key=$KEY" \
+              | grep -o '"total_count": *[0-9]*' | grep -o '[0-9]*$'
+          }
+          if [ "$EXPECT" = github ]; then
+            for i in $(seq 1 12); do
+              n=$(count); echo "$(date -u +%T) GitHub lists $n entries for the probe key"
+              if [ "$n" -ge 1 ]; then echo "ROUTE github (8480)"; exit 0; fi
+              sleep 5
+            done
+            echo "ROUTE not github: the probe was found but GitHub never listed it"; exit 1
+          fi
+          sleep 20
+          n=$(count); echo "$(date -u +%T) GitHub lists $n entries for the probe key"
+          if [ "$n" -eq 0 ]; then echo "ROUTE jog (8484)"; exit 0; fi
+          echo "ROUTE not jog: GitHub holds the probe"; exit 1
+      - name: Clear g before Kg (Jog miss, GitHub fallback)
+        run: rm -rf g
+      - name: Restore Kg (Jog miss, GitHub fallback)
+        uses: actions/cache/restore@v4
+        with:
+          path: g
+          key: proof-flip-g-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - name: Check Kg
+        env:
+          WANT: ${{ needs.producer.outputs.sha_g }}
+        run: |
+          got=$(sha256sum g/blob | cut -d' ' -f1)
+          echo "$(date -u +%T) want $WANT got $got"
+          [ "$got" = "$WANT" ]
+      - name: Data j
+        id: data_j
+        run: |
+          rm -rf j && mkdir -p j && head -c 1048576 /dev/urandom > j/blob
+          echo "sha=$(sha256sum j/blob | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Save Kj (to Jog)
+        uses: actions/cache/save@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Clear j before Kj (Jog hit)
+        run: rm -rf j
+      - name: Restore Kj (Jog hit)
+        id: kj_hit
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - name: Check Kj
+        env:
+          WANT: ${{ steps.data_j.outputs.sha }}
+        run: |
+          got=$(sha256sum j/blob | cut -d' ' -f1)
+          echo "$(date -u +%T) want $WANT got $got"
+          [ "$got" = "$WANT" ]
+      - name: Wait 1
+        if: steps.kj_hit.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 1
+        id: kj_1
+        if: steps.kj_hit.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 2
+        if: steps.kj_1.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 2
+        id: kj_2
+        if: steps.kj_1.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 3
+        if: steps.kj_2.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 3
+        id: kj_3
+        if: steps.kj_2.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 4
+        if: steps.kj_3.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 4
+        id: kj_4
+        if: steps.kj_3.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 5
+        if: steps.kj_4.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 5
+        id: kj_5
+        if: steps.kj_4.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 6
+        if: steps.kj_5.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 6
+        id: kj_6
+        if: steps.kj_5.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 7
+        if: steps.kj_6.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 7
+        id: kj_7
+        if: steps.kj_6.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 8
+        if: steps.kj_7.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 8
+        id: kj_8
+        if: steps.kj_7.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 9
+        if: steps.kj_8.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 9
+        id: kj_9
+        if: steps.kj_8.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 10
+        if: steps.kj_9.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 10
+        id: kj_10
+        if: steps.kj_9.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 11
+        if: steps.kj_10.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 11
+        id: kj_11
+        if: steps.kj_10.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 12
+        if: steps.kj_11.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 12
+        id: kj_12
+        if: steps.kj_11.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 13
+        if: steps.kj_12.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 13
+        id: kj_13
+        if: steps.kj_12.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 14
+        if: steps.kj_13.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 14
+        id: kj_14
+        if: steps.kj_13.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 15
+        if: steps.kj_14.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 15
+        id: kj_15
+        if: steps.kj_14.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 16
+        if: steps.kj_15.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 16
+        id: kj_16
+        if: steps.kj_15.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 17
+        if: steps.kj_16.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 17
+        id: kj_17
+        if: steps.kj_16.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 18
+        if: steps.kj_17.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 18
+        id: kj_18
+        if: steps.kj_17.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 19
+        if: steps.kj_18.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 19
+        id: kj_19
+        if: steps.kj_18.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 20
+        if: steps.kj_19.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 20
+        id: kj_20
+        if: steps.kj_19.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 21
+        if: steps.kj_20.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 21
+        id: kj_21
+        if: steps.kj_20.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 22
+        if: steps.kj_21.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 22
+        id: kj_22
+        if: steps.kj_21.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 23
+        if: steps.kj_22.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 23
+        id: kj_23
+        if: steps.kj_22.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 24
+        if: steps.kj_23.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 24
+        id: kj_24
+        if: steps.kj_23.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 25
+        if: steps.kj_24.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 25
+        id: kj_25
+        if: steps.kj_24.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 26
+        if: steps.kj_25.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 26
+        id: kj_26
+        if: steps.kj_25.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 27
+        if: steps.kj_26.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 27
+        id: kj_27
+        if: steps.kj_26.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 28
+        if: steps.kj_27.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 28
+        id: kj_28
+        if: steps.kj_27.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 29
+        if: steps.kj_28.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 29
+        id: kj_29
+        if: steps.kj_28.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 30
+        if: steps.kj_29.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 30
+        id: kj_30
+        if: steps.kj_29.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 31
+        if: steps.kj_30.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 31
+        id: kj_31
+        if: steps.kj_30.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 32
+        if: steps.kj_31.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 32
+        id: kj_32
+        if: steps.kj_31.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 33
+        if: steps.kj_32.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 33
+        id: kj_33
+        if: steps.kj_32.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 34
+        if: steps.kj_33.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 34
+        id: kj_34
+        if: steps.kj_33.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 35
+        if: steps.kj_34.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 35
+        id: kj_35
+        if: steps.kj_34.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 36
+        if: steps.kj_35.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 36
+        id: kj_36
+        if: steps.kj_35.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 37
+        if: steps.kj_36.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 37
+        id: kj_37
+        if: steps.kj_36.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 38
+        if: steps.kj_37.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 38
+        id: kj_38
+        if: steps.kj_37.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 39
+        if: steps.kj_38.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 39
+        id: kj_39
+        if: steps.kj_38.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 40
+        if: steps.kj_39.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 40
+        id: kj_40
+        if: steps.kj_39.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 41
+        if: steps.kj_40.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 41
+        id: kj_41
+        if: steps.kj_40.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 42
+        if: steps.kj_41.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 42
+        id: kj_42
+        if: steps.kj_41.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 43
+        if: steps.kj_42.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 43
+        id: kj_43
+        if: steps.kj_42.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 44
+        if: steps.kj_43.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 44
+        id: kj_44
+        if: steps.kj_43.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 45
+        if: steps.kj_44.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 45
+        id: kj_45
+        if: steps.kj_44.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 46
+        if: steps.kj_45.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 46
+        id: kj_46
+        if: steps.kj_45.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 47
+        if: steps.kj_46.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 47
+        id: kj_47
+        if: steps.kj_46.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 48
+        if: steps.kj_47.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 48
+        id: kj_48
+        if: steps.kj_47.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 49
+        if: steps.kj_48.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 49
+        id: kj_49
+        if: steps.kj_48.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 50
+        if: steps.kj_49.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 50
+        id: kj_50
+        if: steps.kj_49.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 51
+        if: steps.kj_50.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 51
+        id: kj_51
+        if: steps.kj_50.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 52
+        if: steps.kj_51.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 52
+        id: kj_52
+        if: steps.kj_51.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 53
+        if: steps.kj_52.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 53
+        id: kj_53
+        if: steps.kj_52.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 54
+        if: steps.kj_53.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 54
+        id: kj_54
+        if: steps.kj_53.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 55
+        if: steps.kj_54.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 55
+        id: kj_55
+        if: steps.kj_54.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 56
+        if: steps.kj_55.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 56
+        id: kj_56
+        if: steps.kj_55.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 57
+        if: steps.kj_56.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 57
+        id: kj_57
+        if: steps.kj_56.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 58
+        if: steps.kj_57.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 58
+        id: kj_58
+        if: steps.kj_57.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 59
+        if: steps.kj_58.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 59
+        id: kj_59
+        if: steps.kj_58.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Wait 60
+        if: steps.kj_59.outputs.cache-hit == 'true'
+        run: sleep 15 && date -u +%T
+      - name: Look up Kj 60
+        id: kj_60
+        if: steps.kj_59.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: j
+          key: proof-flip-j-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Off reached
+        run: |
+          if [ "${{ steps.kj_60.outputs.cache-hit }}" = true ]; then
+            echo "Kj still found after 60 lookups: the flag's off never reached the job"; exit 1
+          fi
+          echo "$(date -u +%T) Kj no longer found: lookups go to GitHub"
+      - name: Clear g before Kg (off, GitHub)
+        run: rm -rf g
+      - name: Restore Kg (off, GitHub)
+        uses: actions/cache/restore@v4
+        with:
+          path: g
+          key: proof-flip-g-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - name: Check Kg after off
+        env:
+          WANT: ${{ needs.producer.outputs.sha_g }}
+        run: |
+          got=$(sha256sum g/blob | cut -d' ' -f1)
+          echo "$(date -u +%T) want $WANT got $got"
+          [ "$got" = "$WANT" ]
+      - name: Data j2
+        id: data_j2
+        run: |
+          rm -rf j2 && mkdir -p j2 && head -c 1048576 /dev/urandom > j2/blob
+          echo "sha=$(sha256sum j2/blob | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Save Kj2 (off)
+        uses: actions/cache/save@v4
+        with:
+          path: j2
+          key: proof-flip-j2-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Done
+        run: echo "consumer ended $(date -u +%FT%TZ)"
+  final:
+    needs: [producer, consumer]
+    runs-on: jog-2vcpu
+    timeout-minutes: 20
+    steps:
+      - name: Where and when
+        run: echo "final on $RUNNER_NAME, started $(date -u +%FT%TZ)"
+      - name: Probe data
+        run: mkdir -p probe && head -c 4096 /dev/urandom > probe/blob && date -u +%FT%TZ
+      - name: Probe save
+        uses: actions/cache/save@v4
+        with:
+          path: probe
+          key: proof-flip-probe-final-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Probe lookup
+        uses: actions/cache/restore@v4
+        with:
+          path: probe
+          key: proof-flip-probe-final-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+          fail-on-cache-miss: true
+      - name: Route (expect GitHub, port 8480)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: proof-flip-probe-final-${{ github.run_id }}-${{ github.run_attempt }}
+          EXPECT: github
+        run: |
+          set -euo pipefail
+          count() {
+            curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/caches?key=$KEY" \
+              | grep -o '"total_count": *[0-9]*' | grep -o '[0-9]*$'
+          }
+          if [ "$EXPECT" = github ]; then
+            for i in $(seq 1 12); do
+              n=$(count); echo "$(date -u +%T) GitHub lists $n entries for the probe key"
+              if [ "$n" -ge 1 ]; then echo "ROUTE github (8480)"; exit 0; fi
+              sleep 5
+            done
+            echo "ROUTE not github: the probe was found but GitHub never listed it"; exit 1
+          fi
+          sleep 20
+          n=$(count); echo "$(date -u +%T) GitHub lists $n entries for the probe key"
+          if [ "$n" -eq 0 ]; then echo "ROUTE jog (8484)"; exit 0; fi
+          echo "ROUTE not jog: GitHub holds the probe"; exit 1
+      - name: Clear g before Kg (GitHub)
+        run: rm -rf g
+      - name: Restore Kg (GitHub)
+        uses: actions/cache/restore@v4
+        with:
+          path: g
+          key: proof-flip-g-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - name: Check Kg
+        env:
+          WANT: ${{ needs.producer.outputs.sha_g }}
+        run: |
+          got=$(sha256sum g/blob | cut -d' ' -f1)
+          echo "$(date -u +%T) want $WANT got $got"
+          [ "$got" = "$WANT" ]
